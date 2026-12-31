@@ -580,13 +580,16 @@
       "policy-priority",
       "default-selected",
       "strategy",
-      "hash-key"
+      "hash-key",
+      "dialer-proxy",
+      "network",
+      "default-network",
+      "detect-interval"
     ],
     "t1": [],
     "t2": [
       "routing-mark",
       "interface-name",
-      "dialer-proxy",
       "uselightgbm",
       "collectdata",
       "sample-rate",

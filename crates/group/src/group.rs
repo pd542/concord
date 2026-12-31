@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use concord_common::nettype;
 use concord_common::sync::lock;
 use concord_common::{CoreError, FlowMeta, OutboundKind, is_refused};
 use concord_config::filter::Matcher;
@@ -33,12 +34,28 @@ pub enum Touch {
 }
 
 pub enum Policy {
-    Select { default_selected: Arc<str> },
-    UrlTest { tolerance: u16 },
-    Smart { tolerance: u16, priority: Priority },
+    Select {
+        default_selected: Arc<str>,
+    },
+    UrlTest {
+        tolerance: u16,
+    },
+    Smart {
+        tolerance: u16,
+        priority: Priority,
+    },
     Fallback,
     LoadBalance(Strategy),
     Relay,
+    Network {
+        rules: Vec<(String, Vec<String>)>,
+        default_key: String,
+    },
+}
+
+struct NetworkHold {
+    selected: String,
+    stuck_at: Option<Instant>,
 }
 
 #[cfg(test)]
@@ -138,6 +155,7 @@ pub struct Group {
     fail: Mutex<FailState>,
     smart: Option<Owner>,
     only_direct: bool,
+    network: Option<Mutex<NetworkHold>>,
 }
 
 impl Group {
@@ -162,7 +180,14 @@ impl Group {
             fail: Mutex::new(FailState::default()),
             smart,
             only_direct: false,
+            network: None,
         };
+        if matches!(group.parts.policy, Policy::Network { .. }) {
+            group.network = Some(Mutex::new(NetworkHold {
+                selected: String::new(),
+                stuck_at: None,
+            }));
+        }
         let members = Arc::new(group.compute());
         group.only_direct =
             group.parts.uses.is_empty() && members.only_direct(&group.parts.empty_fallback);
@@ -194,6 +219,7 @@ impl Group {
             Policy::Fallback => "Fallback",
             Policy::LoadBalance(_) => "LoadBalance",
             Policy::Relay => "Relay",
+            Policy::Network { .. } => "Network",
         }
     }
 
@@ -603,7 +629,71 @@ impl Group {
                 reason: Arc::from("relay groups are not supported by this core"),
                 shown: Arc::from(""),
             },
+            Policy::Network { rules, default_key } => {
+                Pick::Node(self.network_pick(members, rules, default_key, nodes, first))
+            }
         }
+    }
+
+    fn network_pick(
+        &self,
+        members: &Members,
+        rules: &[(String, Vec<String>)],
+        default_key: &str,
+        nodes: &[Node],
+        first: &Node,
+    ) -> Node {
+        let Some(hold) = &self.network else {
+            return first.clone();
+        };
+        let snapshot = nettype::current();
+        let mut guard = lock(hold);
+        if !snapshot.is_concrete() && !guard.selected.is_empty() {
+            let limit = if snapshot.kind == nettype::Kind::Unknown {
+                Duration::from_secs(60)
+            } else {
+                Duration::from_secs(300)
+            };
+            let start = guard.stuck_at.get_or_insert_with(Instant::now);
+            if start.elapsed() < limit
+                && let Some(node) = members.find(&guard.selected)
+            {
+                return node.clone();
+            }
+        }
+        let in_rules = |key: &str| -> Option<Node> {
+            let (_, names) = rules.iter().find(|(k, _)| k == key)?;
+            names
+                .iter()
+                .find_map(|name| members.find(name).map(|n| n.clone()))
+        };
+        let mut chosen = None;
+        for key in snapshot.keys() {
+            if let Some(node) = in_rules(&key) {
+                chosen = Some(node);
+                break;
+            }
+        }
+        if chosen.is_none() && !default_key.is_empty() {
+            chosen = in_rules(default_key).or_else(|| members.find(default_key).map(|n| n.clone()));
+        }
+        if chosen.is_none() {
+            chosen = in_rules("default");
+        }
+        let node =
+            chosen.unwrap_or_else(|| nodes.first().cloned().unwrap_or_else(|| first.clone()));
+        if guard.selected != node.name().as_ref() {
+            tracing::info!(
+                "[Network] group [{}] switched {:?} -> {:?}, network: {}",
+                self.parts.name,
+                guard.selected,
+                node.name().as_ref(),
+                snapshot
+            );
+        }
+        guard.selected = node.name().to_string();
+        guard.stuck_at = None;
+        node
     }
 
     #[cfg(test)]

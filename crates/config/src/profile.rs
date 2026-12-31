@@ -315,6 +315,59 @@ fn quarantine_dependents(
     }
 }
 
+fn resolve_group_dialers(
+    groups: &mut [GroupDef],
+    proxies: &mut [ProxyDef],
+    providers: &mut [ProxyProviderDef],
+) -> Result<()> {
+    for group in groups.iter() {
+        if !group.dialer_proxy.is_empty() && group.dialer_proxy == group.name {
+            return Err(ConfigError::new(format!(
+                "proxy group [{}] has circular dialer-proxy dependency on itself",
+                group.name
+            )));
+        }
+    }
+    let max_pass = groups.len() + 1;
+    for _ in 0..max_pass {
+        let mut changed = false;
+        for gi in 0..groups.len() {
+            let dialer = groups[gi].dialer_proxy.clone();
+            if dialer.is_empty() {
+                continue;
+            }
+            let own = groups[gi].proxies.clone();
+            let uses = groups[gi].use_providers.clone();
+            for name in own {
+                if let Some(proxy) = proxies.iter_mut().find(|p| p.name == name)
+                    && proxy.common.dialer_proxy.is_empty()
+                {
+                    proxy.common.dialer_proxy = dialer.clone();
+                    changed = true;
+                } else if let Some(child) = groups.iter_mut().find(|g| g.name == name)
+                    && child.dialer_proxy.is_empty()
+                    && child.name != dialer
+                {
+                    child.dialer_proxy = dialer.clone();
+                    changed = true;
+                }
+            }
+            for pname in uses {
+                if let Some(provider) = providers.iter_mut().find(|p| p.name == pname)
+                    && provider.dialer_proxy.is_empty()
+                {
+                    provider.dialer_proxy = dialer.clone();
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 fn validate_dialers(proxies: &[ProxyDef], names: &Names) -> Result<()> {
     let mut graph: HashMap<&str, &str> = HashMap::new();
     for proxy in proxies {
@@ -384,7 +437,7 @@ fn resolve_groups(
                 ConfigError::new(format!("proxy group {index}: missing name")).with_line(line),
             );
         }
-        let (group, filter) = parse_with_filter(map).map_err(|err| {
+        let (mut group, filter) = parse_with_filter(map).map_err(|err| {
             err.prefixed(&format!("proxy group[{index}]: "))
                 .with_line(line)
         })?;
@@ -398,6 +451,23 @@ fn resolve_groups(
         let prefix = format!("proxy-groups.{}.", group.name);
         report.report_ignored(&prefix, &group.ignored);
         names.groups.insert(group.name.clone());
+        if group.kind == GroupKind::Network {
+            let mut seen: std::collections::HashSet<String> =
+                group.proxies.iter().cloned().collect();
+            let referenced: Vec<String> = group
+                .network_rules
+                .values()
+                .flat_map(|names| names.iter().cloned())
+                .collect();
+            for name in referenced {
+                if seen.insert(name.clone()) {
+                    group.proxies.push(name);
+                }
+            }
+            if group.detect_interval == 0 {
+                group.detect_interval = 5;
+            }
+        }
         filters.push(filter.filter(|_| group.include_all_proxies));
         groups.push(group);
     }
@@ -491,7 +561,11 @@ fn resolve_groups(
             );
             group.default_selected.clear();
         }
-        if group.kind != GroupKind::Select && had_proxies && group.interval == 0 {
+        if group.kind != GroupKind::Select
+            && group.kind != GroupKind::Network
+            && had_proxies
+            && group.interval == 0
+        {
             group.interval = DEFAULT_GROUP_INTERVAL;
         }
     }
@@ -620,6 +694,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut referenced_quarantined,
     )?;
+    resolve_group_dialers(&mut groups, &mut proxies, &mut proxy_providers)?;
     validate_dialers(&proxies, &names)?;
     validate_mesh_dialer(&mesh, &names)?;
     if !names.groups.contains("GLOBAL") {
@@ -1196,18 +1271,11 @@ proxy-groups:
             .collect();
         assert_eq!(
             noted,
-            [
-                (
-                    "not_applied",
-                    "proxy-groups.g.routing-mark",
-                    "routing-mark is ignored: a group does not dial"
-                ),
-                (
-                    "not_applied",
-                    "proxy-groups.g.dialer-proxy",
-                    "dialer-proxy is ignored: a group does not dial"
-                ),
-            ]
+            [(
+                "not_applied",
+                "proxy-groups.g.routing-mark",
+                "routing-mark is ignored: a group does not dial"
+            ),]
         );
     }
 
@@ -1550,6 +1618,67 @@ proxy-groups:
             profile.quarantined[0].reason.contains("mesh.tailscale"),
             "{}",
             profile.quarantined[0].reason
+        );
+    }
+}
+
+#[cfg(test)]
+mod network_group_tests {
+    use super::*;
+    fn load_text(text: &str) -> Result<Profile> {
+        load_str(text, &LoadOptions::default())
+    }
+
+    #[test]
+    fn network_group_members_are_unioned_into_proxies() {
+        let profile = load_text("proxies:\n  - {name: ct, type: direct}\n  - {name: d, type: direct}\nproxy-groups:\n  - name: net\n    type: network\n    network:\n      cellular-telecom: [ct]\n      wifi: [d]\n      default: [d]\n").unwrap();
+        let group = profile.groups.iter().find(|g| g.name == "net").unwrap();
+        assert_eq!(group.kind, GroupKind::Network);
+        assert_eq!(group.proxies, vec!["ct", "d"]);
+        assert_eq!(group.detect_interval, 5);
+    }
+
+    #[test]
+    fn group_dialer_proxy_is_inherited_but_not_over_written() {
+        let profile = load_text("proxies:\n  - {name: up, type: direct}\n  - {name: a, type: direct}\n  - {name: b, type: direct, dialer-proxy: other}\n  - {name: other, type: direct}\nproxy-groups:\n  - {name: g, type: select, proxies: [a, b], dialer-proxy: up}\n").unwrap();
+        let dialer = |name: &str| {
+            profile
+                .proxies
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .common
+                .dialer_proxy
+                .clone()
+        };
+        assert_eq!(dialer("a"), "up");
+        assert_eq!(dialer("b"), "other");
+    }
+
+    #[test]
+    fn dialer_proxy_may_point_at_a_network_group() {
+        let profile = load_text("proxies:\n  - {name: up, type: direct}\n  - {name: a, type: direct}\nproxy-groups:\n  - name: net\n    type: network\n    network: {wifi: [up]}\n  - {name: g, type: select, proxies: [a], dialer-proxy: net}\n").unwrap();
+        assert_eq!(
+            profile
+                .proxies
+                .iter()
+                .find(|p| p.name == "a")
+                .unwrap()
+                .common
+                .dialer_proxy,
+            "net"
+        );
+    }
+
+    #[test]
+    fn group_dialer_self_reference_is_refused() {
+        let err = load_text(
+            "proxy-groups:\n  - {name: g, type: select, proxies: [DIRECT], dialer-proxy: g}\n",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err} {err:?}").contains("circular dialer-proxy"),
+            "{err}"
         );
     }
 }

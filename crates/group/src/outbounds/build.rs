@@ -72,6 +72,14 @@ fn policy_of(def: &GroupDef) -> Policy {
             priority: Priority::compile(&def.policy_priority),
         },
         GroupKind::Fallback => Policy::Fallback,
+        GroupKind::Network => Policy::Network {
+            rules: def
+                .network_rules
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            default_key: def.default_network.clone(),
+        },
         GroupKind::LoadBalance => {
             let in_user = def.hash_key == "in-user";
             Policy::LoadBalance(match def.strategy {
@@ -214,12 +222,15 @@ impl Builder<'_> {
             ))
         };
         if let Some(explicit_url) = &def.url {
-            let interval =
-                if !own.is_empty() && def.kind != GroupKind::Select && def.interval_is_zero {
-                    0
-                } else {
-                    def.interval
-                };
+            let interval = if !own.is_empty()
+                && def.kind != GroupKind::Select
+                && def.kind != GroupKind::Network
+                && def.interval_is_zero
+            {
+                0
+            } else {
+                def.interval
+            };
             for provider in &uses {
                 provider
                     .check()

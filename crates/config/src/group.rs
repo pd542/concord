@@ -19,6 +19,7 @@ pub enum GroupKind {
     Fallback,
     LoadBalance,
     Smart,
+    Network,
 }
 
 impl GroupKind {
@@ -29,6 +30,7 @@ impl GroupKind {
             GroupKind::Fallback => "fallback",
             GroupKind::LoadBalance => "load-balance",
             GroupKind::Smart => "smart",
+            GroupKind::Network => "network",
         }
     }
 
@@ -39,6 +41,7 @@ impl GroupKind {
             GroupKind::Fallback => "Fallback",
             GroupKind::LoadBalance => "LoadBalance",
             GroupKind::Smart => "Smart",
+            GroupKind::Network => "Network",
         }
     }
 }
@@ -95,6 +98,10 @@ pub struct GroupDef {
     pub tolerance: u16,
     pub policy_priority: Vec<PriorityRule>,
     pub default_selected: String,
+    pub network_rules: IndexMap<String, Vec<String>>,
+    pub default_network: String,
+    pub detect_interval: u32,
+    pub dialer_proxy: String,
     pub strategy: LbStrategy,
     pub hash_key: String,
     /// Keys a group does not have, which mihomo logs and drops.
@@ -183,6 +190,36 @@ fn read_smart(def: &mut GroupDef, f: &mut Fields<'_>) -> Result<()> {
     Ok(())
 }
 
+fn parse_network_rules(f: &mut Fields<'_>) -> Result<IndexMap<String, Vec<String>>> {
+    let mut out = IndexMap::new();
+    if let Some(obj) = f.object("network")? {
+        for (key, value) in obj {
+            let canonical = concord_common::nettype::canonical_key(key);
+            if canonical.is_empty() {
+                continue;
+            }
+            let names: Vec<String> = match value {
+                Value::Array(items) => items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                Value::String(one) if !one.is_empty() => vec![one.clone()],
+                _ => Vec::new(),
+            };
+            if !names.is_empty() {
+                out.entry(canonical).or_insert_with(Vec::new).extend(names);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(ConfigError::new(
+            "format error: `network` needs at least one non-empty key",
+        ));
+    }
+    Ok(out)
+}
+
 pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)> {
     let mut f = Fields::tracked(map, false);
     let name = f.string("name").map_err(|_| format_error())?;
@@ -229,6 +266,9 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         include_all_providers: include_all || f.boolean("include-all-providers").map_err(decode)?,
         hidden: f.boolean("hidden").map_err(decode)?,
         icon: f.string("icon").map_err(decode)?,
+        dialer_proxy: f.string("dialer-proxy").map_err(decode)?,
+        default_network: f.string("default-network").map_err(decode)?,
+        detect_interval: f.u32("detect-interval").map_err(decode)?,
         ..GroupDef::default()
     };
     def.kind = match type_name.as_str() {
@@ -237,6 +277,7 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         "fallback" => GroupKind::Fallback,
         "load-balance" => GroupKind::LoadBalance,
         "smart" => GroupKind::Smart,
+        "network" => GroupKind::Network,
         "relay" => {
             return Err(ConfigError::new(format!(
                 "unsupported type: The group [{name}] with relay type was removed, please using dialer-proxy instead"
@@ -276,6 +317,9 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
             }
         }
         GroupKind::Fallback => {}
+        GroupKind::Network => {
+            def.network_rules = parse_network_rules(&mut f)?;
+        }
     }
     let include = def
         .compile_filter()
@@ -290,7 +334,7 @@ pub fn parse_with_filter(map: &Map) -> Result<(GroupDef, Option<CompiledFilter>)
         "" => "*".to_string(),
         text => text.to_string(),
     };
-    for key in ["routing-mark", "interface-name", "dialer-proxy"] {
+    for key in ["routing-mark", "interface-name"] {
         f.ignore(key, "a group does not dial");
     }
     f.note_unknown(|key| crate::keys::GROUP.of(key).is_some());

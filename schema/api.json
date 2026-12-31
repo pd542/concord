@@ -562,6 +562,28 @@
       }
     },
     {
+      "name": "network.set",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/NetworkSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NetworkStateInfo"
+      }
+    },
+    {
+      "name": "network.get",
+      "kind": "unary",
+      "exec": "concurrent",
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/NetworkStateInfo"
+      }
+    },
+    {
       "name": "dns.clearCache",
       "kind": "unary",
       "exec": "serial",
@@ -4962,6 +4984,52 @@
           "default": false
         }
       }
+    },
+    "NetworkSetParams": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "carrier": {
+          "type": "string",
+          "default": ""
+        },
+        "ttl": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "NetworkStateInfo": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "carrier": {
+          "type": "string"
+        },
+        "interface": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "carrier",
+        "interface",
+        "source"
+      ]
     },
     "DnsQueryParams": {
       "type": "object",

@@ -395,6 +395,21 @@ dto! {
         pub congestion_controller: Option<String>,
     }
 
+    pub struct NetworkSetParams {
+        pub kind: String,
+        #[serde(default)]
+        pub carrier: String,
+        #[serde(default)]
+        pub ttl: Option<i64>,
+    }
+
+    pub struct NetworkStateInfo {
+        pub kind: String,
+        pub carrier: String,
+        pub interface: String,
+        pub source: String,
+    }
+
     pub struct NetworkUpdateParams {
         /// Socket addresses of the resolvers the system now uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]

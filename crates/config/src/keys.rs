@@ -79,7 +79,6 @@ pub const GROUP: Tiers = tiers(
     &[
         "routing-mark",
         "interface-name",
-        "dialer-proxy",
         "uselightgbm",
         "collectdata",
         "sample-rate",
@@ -115,6 +114,10 @@ pub const GROUP_T0: &[&str] = &[
     "default-selected",
     "strategy",
     "hash-key",
+    "dialer-proxy",
+    "network",
+    "default-network",
+    "detect-interval",
 ];
 
 pub const SECTIONS: [(&str, &Tiers); 10] = [

@@ -46,6 +46,7 @@ pub mod layered;
 #[cfg(feature = "io")]
 pub mod linger;
 pub mod mesh;
+pub mod nettype;
 #[cfg(feature = "io")]
 pub mod outbound;
 #[cfg(feature = "io")]

@@ -108,6 +108,26 @@ impl Control {
         Ok(Empty {})
     }
 
+    pub(super) async fn network_set(
+        &self,
+        params: NetworkSetParams,
+    ) -> Result<NetworkStateInfo, ApiError> {
+        let before = concord_common::nettype::generation();
+        let snapshot = concord_common::nettype::set_override(
+            &params.kind,
+            &params.carrier,
+            params.ttl.unwrap_or(0),
+        );
+        if concord_common::nettype::generation() != before {
+            self.engine.reset_network();
+        }
+        Ok(network_state_info(snapshot))
+    }
+
+    pub(super) async fn network_get(&self, _params: Empty) -> Result<NetworkStateInfo, ApiError> {
+        Ok(network_state_info(concord_common::nettype::current()))
+    }
+
     pub(super) async fn dns_clear_cache(&self, _params: Empty) -> Result<Empty, ApiError> {
         self.engine.clear_dns_cache();
         Ok(Empty {})
@@ -146,5 +166,14 @@ impl Control {
         let events = self.bus.watch_route().boxed();
         let stamp = convert::route_stamp(self.engine.route_view());
         Ok(Subscription::new(Some(stamp), events))
+    }
+}
+
+fn network_state_info(snapshot: concord_common::nettype::Snapshot) -> NetworkStateInfo {
+    NetworkStateInfo {
+        kind: snapshot.kind.as_str().to_string(),
+        carrier: snapshot.carrier,
+        interface: snapshot.interface,
+        source: snapshot.source,
     }
 }
