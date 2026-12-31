@@ -195,6 +195,12 @@ impl NodeHealth {
         lock(&self.inner)
     }
 
+    pub(crate) fn forget_for_network(&self) {
+        let mut inner = self.lock();
+        inner.global.alive = true;
+        inner.extra.clear();
+    }
+
     pub fn alive_for(&self, url: &TestUrl) -> bool {
         let inner = self.lock();
         match inner.extra.get(url) {

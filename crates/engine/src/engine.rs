@@ -623,7 +623,9 @@ impl Engine {
         self.mitm.network_changed();
         if let Some(outbounds) = self.outbounds() {
             outbounds.network_changed();
+            outbounds.handover_network();
         }
+        self.route.reset(self.is_running());
     }
 
     /// `handleResetNetwork`: connections over a network the device has left would

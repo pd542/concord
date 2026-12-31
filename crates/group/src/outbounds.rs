@@ -481,6 +481,13 @@ impl Outbounds {
         changed
     }
 
+    pub fn handover_network(&self) {
+        for group in &self.groups {
+            group.handover_network();
+        }
+        self.reset_sessions();
+    }
+
     pub fn reset_sessions(&self) {
         self.each_leaf(|outbound| outbound.reset_sessions());
     }

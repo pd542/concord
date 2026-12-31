@@ -286,6 +286,18 @@ impl Group {
         &self.health_watch
     }
 
+    pub(crate) fn handover_network(&self) {
+        self.health_watch.notify();
+        lock(&self.fast).cached = None;
+        if let Some(check) = &self.parts.own_check {
+            let (_, nodes) = check.nodes();
+            for node in nodes {
+                node.health().forget_for_network();
+            }
+            check.kick();
+        }
+    }
+
     fn watches_health(&self) -> bool {
         matches!(
             self.parts.policy,

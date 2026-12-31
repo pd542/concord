@@ -119,7 +119,7 @@ impl Control {
             params.ttl.unwrap_or(0),
         );
         if concord_common::nettype::generation() != before {
-            self.engine.reset_network();
+            self.engine.network_changed();
         }
         Ok(network_state_info(snapshot))
     }
